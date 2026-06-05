@@ -1,0 +1,601 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  Brain,
+  ClipboardCheck,
+  KeyRound,
+  LogOut,
+  MessageSquareText,
+  NotebookPen,
+  Play,
+  Plus,
+  Upload,
+  Video
+} from 'lucide-react';
+import './styles.css';
+
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api';
+
+function secondsToLabel(seconds = 0) {
+  const minutes = Math.floor(seconds / 60);
+  const remaining = Math.floor(seconds % 60);
+  return `${minutes}:${String(remaining).padStart(2, '0')}`;
+}
+
+async function api(path, options = {}) {
+  const token = localStorage.getItem('collegeflix_token');
+  const isFormData = options.body instanceof FormData;
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: {
+      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...options.headers
+    }
+  });
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ message: 'Request failed' }));
+    throw new Error(error.message || 'Request failed');
+  }
+
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+function useAuth() {
+  const [user, setUser] = useState(() => {
+    const stored = localStorage.getItem('collegeflix_user');
+    return stored ? JSON.parse(stored) : null;
+  });
+
+  const saveSession = (session) => {
+    localStorage.setItem('collegeflix_token', session.token);
+    localStorage.setItem('collegeflix_user', JSON.stringify(session.user));
+    setUser(session.user);
+  };
+
+  const logout = () => {
+    localStorage.removeItem('collegeflix_token');
+    localStorage.removeItem('collegeflix_user');
+    setUser(null);
+  };
+
+  return { user, saveSession, logout };
+}
+
+function AuthScreen({ onAuth }) {
+  const [mode, setMode] = useState('login');
+  const [role, setRole] = useState('student');
+  const [form, setForm] = useState({
+    name: '',
+    email: 'demo@student.edu',
+    password: 'password123',
+    major: 'Computer Science'
+  });
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const selectRole = (nextRole) => {
+    setRole(nextRole);
+    setForm((current) => ({
+      ...current,
+      email: nextRole === 'teacher' ? 'teacher@college.edu' : 'demo@student.edu'
+    }));
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setError('');
+    setLoading(true);
+
+    try {
+      const path = mode === 'login' ? '/auth/login' : '/auth/register';
+      const payload =
+        mode === 'login'
+          ? { email: form.email, password: form.password, role }
+          : {
+              name: form.name,
+              email: form.email,
+              password: form.password,
+              role,
+              major: form.major,
+              interests: ['algorithms', 'databases', 'machine-learning']
+            };
+      const session = await api(path, { method: 'POST', body: JSON.stringify(payload) });
+      onAuth(session);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main className="auth-shell">
+      <section className="auth-hero">
+        <div className="brand-lockup">
+          <div className="brand-mark">C</div>
+          <span>CollegeFlix</span>
+        </div>
+        <h1>Private lecture streaming for teachers and students.</h1>
+        <p>
+          Teachers upload videos and publish access codes. Students unlock videos and quizzes only with the matching code.
+        </p>
+      </section>
+
+      <section className="auth-panel">
+        <div className="mode-switch" role="tablist">
+          <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>
+            Login
+          </button>
+          <button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>
+            Signup
+          </button>
+        </div>
+
+        <div className="role-switch">
+          <button type="button" className={role === 'student' ? 'active' : ''} onClick={() => selectRole('student')}>
+            Student
+          </button>
+          <button type="button" className={role === 'teacher' ? 'active' : ''} onClick={() => selectRole('teacher')}>
+            Teacher
+          </button>
+        </div>
+
+        <form onSubmit={submit}>
+          {mode === 'register' && (
+            <>
+              <label>
+                Name
+                <input
+                  value={form.name}
+                  onChange={(event) => setForm({ ...form, name: event.target.value })}
+                  placeholder="Your name"
+                  required
+                />
+              </label>
+              <label>
+                Department / Major
+                <input
+                  value={form.major}
+                  onChange={(event) => setForm({ ...form, major: event.target.value })}
+                  placeholder="Computer Science"
+                />
+              </label>
+            </>
+          )}
+          <label>
+            Email
+            <input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} required />
+          </label>
+          <label>
+            Password
+            <input
+              type="password"
+              value={form.password}
+              onChange={(event) => setForm({ ...form, password: event.target.value })}
+              required
+            />
+          </label>
+          {error && <div className="error">{error}</div>}
+          <button className="primary-button" disabled={loading}>
+            {loading ? 'Please wait...' : mode === 'login' ? `Login as ${role}` : `Create ${role} account`}
+          </button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+function Topbar({ user, onLogout }) {
+  return (
+    <header className="topbar">
+      <div className="brand-lockup compact">
+        <div className="brand-mark">C</div>
+        <span>CollegeFlix</span>
+      </div>
+      <div className="user-pill">{user.role === 'teacher' ? 'Teacher' : 'Student'}: {user.name}</div>
+      <button className="icon-button" onClick={onLogout} title="Logout">
+        <LogOut size={19} />
+      </button>
+    </header>
+  );
+}
+
+function TeacherDashboard({ user, onLogout }) {
+  const [lectures, setLectures] = useState([]);
+  const [quizzes, setQuizzes] = useState([]);
+  const [message, setMessage] = useState('');
+  const [uploadForm, setUploadForm] = useState({
+    title: '',
+    description: '',
+    courseCode: '',
+    category: 'Computer Science',
+    level: 'Beginner',
+    durationSeconds: 900,
+    videoUrl: 'https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4',
+    thumbnailUrl: '',
+    tags: 'lecture, college',
+    transcript: '',
+    summary: ''
+  });
+  const [quizForm, setQuizForm] = useState({
+    lectureId: '',
+    title: '',
+    mode: 'manual',
+    validationMode: 'teacher',
+    questionsText:
+      'What is the main topic?|Option A,Option B,Option C|Option A\nWhich point should students remember?|First point,Second point,Third point|First point'
+  });
+
+  const load = async () => {
+    const data = await api('/teacher/lectures');
+    setLectures(data.lectures);
+    setQuizzes(data.quizzes);
+    setQuizForm((current) => ({ ...current, lectureId: current.lectureId || data.lectures[0]?._id || '' }));
+  };
+
+  useEffect(() => {
+    load().catch((error) => setMessage(error.message));
+  }, []);
+
+  const uploadLecture = async (event) => {
+    event.preventDefault();
+    setMessage('');
+    const formData = new FormData();
+    Object.entries(uploadForm).forEach(([key, value]) => formData.append(key, value));
+    const file = event.currentTarget.video.files[0];
+    if (file) formData.append('video', file);
+    const data = await api('/teacher/lectures', { method: 'POST', body: formData });
+    setMessage(`Video uploaded. Access code: ${data.lecture.accessCode}`);
+    await load();
+  };
+
+  const parseQuestions = () => {
+    return quizForm.questionsText
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [prompt, options, correctAnswer] = line.split('|');
+        return {
+          prompt: prompt?.trim(),
+          options: options?.split(',').map((option) => option.trim()).filter(Boolean) || [],
+          correctAnswer: correctAnswer?.trim()
+        };
+      });
+  };
+
+  const createQuiz = async (event) => {
+    event.preventDefault();
+    setMessage('');
+    const payload = {
+      lectureId: quizForm.lectureId,
+      title: quizForm.title,
+      mode: quizForm.mode,
+      validationMode: quizForm.validationMode,
+      questions: quizForm.mode === 'manual' ? parseQuestions() : []
+    };
+    const data = await api('/teacher/quizzes', { method: 'POST', body: JSON.stringify(payload) });
+    setMessage(`Quiz created. Access code: ${data.quiz.accessCode}`);
+    await load();
+  };
+
+  const validateQuiz = async (id) => {
+    const data = await api(`/teacher/quizzes/${id}/validate-ai`, { method: 'POST', body: JSON.stringify({}) });
+    setMessage(data.quiz.aiFeedback);
+    await load();
+  };
+
+  return (
+    <main className="app-shell">
+      <Topbar user={user} onLogout={onLogout} />
+      <section className="dashboard-grid">
+        <div className="tool-panel">
+          <h2><Upload size={20} /> Upload Video</h2>
+          <form onSubmit={uploadLecture}>
+            <input name="video" type="file" accept="video/*" />
+            <label>Title<input value={uploadForm.title} onChange={(e) => setUploadForm({ ...uploadForm, title: e.target.value })} required /></label>
+            <label>Description<textarea value={uploadForm.description} onChange={(e) => setUploadForm({ ...uploadForm, description: e.target.value })} /></label>
+            <label>Course Code<input value={uploadForm.courseCode} onChange={(e) => setUploadForm({ ...uploadForm, courseCode: e.target.value })} /></label>
+            <label>Video URL<input value={uploadForm.videoUrl} onChange={(e) => setUploadForm({ ...uploadForm, videoUrl: e.target.value })} /></label>
+            <label>Transcript<textarea value={uploadForm.transcript} onChange={(e) => setUploadForm({ ...uploadForm, transcript: e.target.value })} /></label>
+            <label>Summary<textarea value={uploadForm.summary} onChange={(e) => setUploadForm({ ...uploadForm, summary: e.target.value })} /></label>
+            <button className="primary-button"><Plus size={18} /> Upload and Generate Code</button>
+          </form>
+        </div>
+
+        <div className="tool-panel">
+          <h2><ClipboardCheck size={20} /> Create Quiz</h2>
+          <form onSubmit={createQuiz}>
+            <label>
+              Lecture
+              <select value={quizForm.lectureId} onChange={(e) => setQuizForm({ ...quizForm, lectureId: e.target.value })} required>
+                <option value="">Select lecture</option>
+                {lectures.map((lecture) => <option key={lecture._id} value={lecture._id}>{lecture.title}</option>)}
+              </select>
+            </label>
+            <label>Quiz Title<input value={quizForm.title} onChange={(e) => setQuizForm({ ...quizForm, title: e.target.value })} /></label>
+            <div className="role-switch">
+              <button type="button" className={quizForm.mode === 'manual' ? 'active' : ''} onClick={() => setQuizForm({ ...quizForm, mode: 'manual' })}>Manual</button>
+              <button type="button" className={quizForm.mode === 'ai' ? 'active' : ''} onClick={() => setQuizForm({ ...quizForm, mode: 'ai' })}>Generate with AI</button>
+            </div>
+            <div className="role-switch">
+              <button type="button" className={quizForm.validationMode === 'teacher' ? 'active' : ''} onClick={() => setQuizForm({ ...quizForm, validationMode: 'teacher' })}>Teacher validates</button>
+              <button type="button" className={quizForm.validationMode === 'ai' ? 'active' : ''} onClick={() => setQuizForm({ ...quizForm, validationMode: 'ai' })}>AI validates</button>
+            </div>
+            {quizForm.mode === 'manual' && (
+              <label>
+                Questions
+                <textarea value={quizForm.questionsText} onChange={(e) => setQuizForm({ ...quizForm, questionsText: e.target.value })} />
+              </label>
+            )}
+            <button className="primary-button"><Plus size={18} /> Create Quiz Code</button>
+          </form>
+          {message && <div className="success">{message}</div>}
+        </div>
+      </section>
+
+      <section className="course-row">
+        <h2><Video size={20} /> Your Videos</h2>
+        <div className="card-row">
+          {lectures.map((lecture) => (
+            <article className="lecture-card static-card" key={lecture._id}>
+              <img src={lecture.thumbnailUrl} alt="" />
+              <div className="lecture-card-body">
+                <div className="tag-row"><span>{lecture.courseCode || 'COURSE'}</span><span>{lecture.accessCode}</span></div>
+                <h3>{lecture.title}</h3>
+                <p>{lecture.description}</p>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section className="course-row">
+        <h2><ClipboardCheck size={20} /> Your Quizzes</h2>
+        <div className="quiz-list">
+          {quizzes.map((quiz) => (
+            <article className="quiz-item" key={quiz._id}>
+              <div>
+                <strong>{quiz.title}</strong>
+                <span>Access code: {quiz.accessCode}</span>
+                {quiz.aiFeedback && <p>{quiz.aiFeedback}</p>}
+              </div>
+              <button className="secondary-button" onClick={() => validateQuiz(quiz._id)}>Validate with AI</button>
+            </article>
+          ))}
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function StudentDashboard({ user, onLogout, onOpenLecture }) {
+  const [lectures, setLectures] = useState([]);
+  const [videoCode, setVideoCode] = useState('VID-GRAPH1');
+  const [quizCode, setQuizCode] = useState('QUIZ-GRAPH1');
+  const [quiz, setQuiz] = useState(null);
+  const [answers, setAnswers] = useState({});
+  const [result, setResult] = useState(null);
+  const [message, setMessage] = useState('');
+
+  const loadLectures = async () => {
+    const data = await api('/lectures');
+    setLectures(data.lectures);
+  };
+
+  useEffect(() => {
+    loadLectures().catch(() => {});
+  }, []);
+
+  const unlockVideo = async (event) => {
+    event.preventDefault();
+    setMessage('');
+    const data = await api('/student/unlock-video', { method: 'POST', body: JSON.stringify({ accessCode: videoCode }) });
+    await loadLectures();
+    onOpenLecture(data.lecture._id);
+  };
+
+  const unlockQuiz = async (event) => {
+    event.preventDefault();
+    setMessage('');
+    const data = await api('/student/unlock-quiz', { method: 'POST', body: JSON.stringify({ accessCode: quizCode }) });
+    setQuiz(data.quiz);
+    setAnswers({});
+    setResult(null);
+  };
+
+  const submitQuiz = async (event) => {
+    event.preventDefault();
+    const data = await api(`/quizzes/${quiz._id}/submit`, { method: 'POST', body: JSON.stringify({ answers }) });
+    setResult(`Score: ${data.score}/${data.total}`);
+  };
+
+  return (
+    <main className="app-shell">
+      <Topbar user={user} onLogout={onLogout} />
+      <section className="student-actions">
+        <form className="access-panel" onSubmit={unlockVideo}>
+          <h2><KeyRound size={20} /> View Video</h2>
+          <input value={videoCode} onChange={(e) => setVideoCode(e.target.value)} placeholder="Enter teacher video access code" required />
+          <button className="primary-button"><Play size={18} /> Unlock Video</button>
+        </form>
+        <form className="access-panel" onSubmit={unlockQuiz}>
+          <h2><ClipboardCheck size={20} /> Take Quiz</h2>
+          <input value={quizCode} onChange={(e) => setQuizCode(e.target.value)} placeholder="Enter teacher quiz access code" required />
+          <button className="primary-button"><ClipboardCheck size={18} /> Unlock Quiz</button>
+        </form>
+      </section>
+      {message && <div className="error">{message}</div>}
+
+      <section className="course-row">
+        <h2><Video size={20} /> Unlocked Videos</h2>
+        <div className="card-row">
+          {lectures.map((lecture) => (
+            <button className="lecture-card" key={lecture._id} onClick={() => onOpenLecture(lecture._id)}>
+              <img src={lecture.thumbnailUrl} alt="" />
+              <div className="lecture-card-body">
+                <div className="tag-row"><span>{lecture.courseCode}</span><span>{lecture.level}</span></div>
+                <h3>{lecture.title}</h3>
+                <p>{lecture.description}</p>
+              </div>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {quiz && (
+        <section className="quiz-panel">
+          <h2>{quiz.title}</h2>
+          <form onSubmit={submitQuiz}>
+            {quiz.questions.map((question) => (
+              <div className="question-block" key={question._id}>
+                <strong>{question.prompt}</strong>
+                {question.options.map((option) => (
+                  <label className="radio-line" key={option}>
+                    <input
+                      type="radio"
+                      name={question._id}
+                      value={option}
+                      checked={answers[question._id] === option}
+                      onChange={() => setAnswers({ ...answers, [question._id]: option })}
+                      required
+                    />
+                    {option}
+                  </label>
+                ))}
+              </div>
+            ))}
+            <button className="primary-button">Submit Quiz</button>
+          </form>
+          {result && <div className="success">{result}</div>}
+        </section>
+      )}
+    </main>
+  );
+}
+
+function WatchPage({ lectureId, onBack }) {
+  const [lecture, setLecture] = useState(null);
+  const [notes, setNotes] = useState([]);
+  const [noteBody, setNoteBody] = useState('');
+  const [question, setQuestion] = useState('');
+  const [answer, setAnswer] = useState(null);
+  const [currentTime, setCurrentTime] = useState(0);
+  const videoRef = useRef(null);
+
+  useEffect(() => {
+    async function load() {
+      const data = await api(`/lectures/${lectureId}`);
+      setLecture(data.lecture);
+      setNotes(data.notes);
+      setTimeout(() => {
+        if (videoRef.current && data.progress?.positionSeconds) videoRef.current.currentTime = data.progress.positionSeconds;
+      }, 0);
+    }
+    load();
+  }, [lectureId]);
+
+  const track = async (eventType, metadata = {}) => {
+    await api(`/lectures/${lectureId}/analytics`, {
+      method: 'POST',
+      body: JSON.stringify({ eventType, positionSeconds: Math.floor(videoRef.current?.currentTime || currentTime), metadata })
+    }).catch(() => {});
+  };
+
+  const saveProgress = async () => {
+    const positionSeconds = Math.floor(videoRef.current?.currentTime || 0);
+    const completed = lecture ? positionSeconds >= lecture.durationSeconds * 0.9 : false;
+    await api(`/lectures/${lectureId}/progress`, { method: 'PUT', body: JSON.stringify({ positionSeconds, completed }) }).catch(() => {});
+  };
+
+  const addNote = async (event) => {
+    event.preventDefault();
+    const note = await api(`/lectures/${lectureId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ timestampSeconds: Math.floor(videoRef.current?.currentTime || currentTime), body: noteBody })
+    });
+    setNotes((items) => [...items, note.note].sort((a, b) => a.timestampSeconds - b.timestampSeconds));
+    setNoteBody('');
+  };
+
+  const askQuestion = async (event) => {
+    event.preventDefault();
+    const result = await api(`/lectures/${lectureId}/ask`, { method: 'POST', body: JSON.stringify({ question }) });
+    setAnswer(result);
+    await track('question_asked', { question });
+  };
+
+  if (!lecture) return <div className="screen-message">Opening lecture...</div>;
+
+  return (
+    <main className="watch-shell">
+      <header className="watch-header">
+        <button className="secondary-button" onClick={onBack}>Back</button>
+        <div><span>{lecture.courseCode}</span><h1>{lecture.title}</h1></div>
+      </header>
+      <section className="watch-grid">
+        <div className="player-column">
+          <video
+            ref={videoRef}
+            className="video-player"
+            src={lecture.videoUrl}
+            controls
+            poster={lecture.thumbnailUrl}
+            onPlay={() => track('play')}
+            onPause={saveProgress}
+            onEnded={() => { saveProgress(); track('complete'); }}
+            onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
+          />
+          <div className="lecture-details">
+            <div className="tag-row"><span>{lecture.instructor}</span><span>{secondsToLabel(currentTime)} watched</span></div>
+            <p>{lecture.description}</p>
+          </div>
+        </div>
+        <aside className="study-panel">
+          <section className="panel-section">
+            <h2><Brain size={19} /> Summary</h2>
+            <p>{lecture.summary}</p>
+          </section>
+          <section className="panel-section">
+            <h2><MessageSquareText size={19} /> Ask While Watching</h2>
+            <form className="inline-form" onSubmit={askQuestion}>
+              <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask about this lecture" required />
+              <button className="primary-button">Ask</button>
+            </form>
+            {answer && <div className="answer-box"><strong>{answer.confidence} confidence</strong><p>{answer.answer}</p><span>{answer.source}</span></div>}
+          </section>
+          <section className="panel-section">
+            <h2><NotebookPen size={19} /> Timestamp Notes</h2>
+            <form className="note-form" onSubmit={addNote}>
+              <textarea value={noteBody} onChange={(event) => setNoteBody(event.target.value)} placeholder={`Note at ${secondsToLabel(currentTime)}`} required />
+              <button className="primary-button">Save Note</button>
+            </form>
+            <div className="notes-list">
+              {notes.map((note) => (
+                <article key={note._id} className="note-item">
+                  <button onClick={() => { videoRef.current.currentTime = note.timestampSeconds; videoRef.current.play(); }}>{secondsToLabel(note.timestampSeconds)}</button>
+                  <p>{note.body}</p>
+                </article>
+              ))}
+            </div>
+          </section>
+        </aside>
+      </section>
+    </main>
+  );
+}
+
+function App() {
+  const { user, saveSession, logout } = useAuth();
+  const [lectureId, setLectureId] = useState(null);
+
+  if (!user) return <AuthScreen onAuth={saveSession} />;
+  if (lectureId) return <WatchPage lectureId={lectureId} onBack={() => setLectureId(null)} />;
+  if (user.role === 'teacher') return <TeacherDashboard user={user} onLogout={logout} />;
+  return <StudentDashboard user={user} onLogout={logout} onOpenLecture={setLectureId} />;
+}
+
+createRoot(document.getElementById('root')).render(<App />);
