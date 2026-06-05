@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import QRCode from 'qrcode';
+import jsQR from 'jsqr';
 import {
   Brain,
   ClipboardCheck,
@@ -237,6 +238,11 @@ function Topbar({ user, onLogout }) {
 function TeacherDashboard({ user, onLogout }) {
   const [lectures, setLectures] = useState([]);
   const [quizzes, setQuizzes] = useState([]);
+  const [reports, setReports] = useState([]);
+  const [expandedQuizId, setExpandedQuizId] = useState(null);
+  const [tempQuestions, setTempQuestions] = useState([]);
+  const [generating, setGenerating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [message, setMessage] = useState('');
   const [uploadForm, setUploadForm] = useState({
     title: '',
@@ -265,6 +271,13 @@ function TeacherDashboard({ user, onLogout }) {
     setLectures(data.lectures);
     setQuizzes(data.quizzes);
     setQuizForm((current) => ({ ...current, lectureId: current.lectureId || data.lectures[0]?._id || '' }));
+    
+    try {
+      const reportData = await api('/teacher/quiz-reports');
+      setReports(reportData.reports || []);
+    } catch (err) {
+      console.error('Failed to load quiz reports', err);
+    }
   };
 
   useEffect(() => {
@@ -274,13 +287,18 @@ function TeacherDashboard({ user, onLogout }) {
   const uploadLecture = async (event) => {
     event.preventDefault();
     setMessage('');
+    setErrorMsg('');
     const formData = new FormData();
     Object.entries(uploadForm).forEach(([key, value]) => formData.append(key, value));
     const file = event.currentTarget.video.files[0];
     if (file) formData.append('video', file);
-    const data = await api('/teacher/lectures', { method: 'POST', body: formData });
-    setMessage(`Video uploaded. Access code: ${data.lecture.accessCode}`);
-    await load();
+    try {
+      const data = await api('/teacher/lectures', { method: 'POST', body: formData });
+      setMessage(`Video uploaded. Access code: ${data.lecture.accessCode}`);
+      await load();
+    } catch (err) {
+      setErrorMsg(err.message || 'Upload failed.');
+    }
   };
 
   const parseQuestions = () => {
@@ -298,19 +316,130 @@ function TeacherDashboard({ user, onLogout }) {
       });
   };
 
+  const generateAiQuestions = async () => {
+    if (!quizForm.lectureId) {
+      setErrorMsg('Please select a lecture first.');
+      return;
+    }
+    setGenerating(true);
+    setErrorMsg('');
+    setMessage('');
+    try {
+      const data = await api(`/teacher/lectures/${quizForm.lectureId}/generate-quiz`, { method: 'POST' });
+      setTempQuestions(data.questions || []);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to generate quiz questions.');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const updateTempQuestion = (index, field, value) => {
+    setTempQuestions((prev) => {
+      const next = [...prev];
+      next[index] = { ...next[index], [field]: value };
+      return next;
+    });
+  };
+
+  const updateTempOption = (qIndex, optIndex, value) => {
+    setTempQuestions((prev) => {
+      const next = [...prev];
+      const options = [...next[qIndex].options];
+      const oldOptVal = options[optIndex];
+      options[optIndex] = value;
+      next[qIndex] = { ...next[qIndex], options };
+      
+      if (next[qIndex].correctAnswer === oldOptVal) {
+        next[qIndex].correctAnswer = value;
+      }
+      return next;
+    });
+  };
+
+  const addTempOption = (qIndex) => {
+    setTempQuestions((prev) => {
+      const next = [...prev];
+      const options = [...next[qIndex].options, `Option ${next[qIndex].options.length + 1}`];
+      next[qIndex] = { ...next[qIndex], options };
+      return next;
+    });
+  };
+
+  const removeTempOption = (qIndex, optIndex) => {
+    setTempQuestions((prev) => {
+      const next = [...prev];
+      const options = next[qIndex].options.filter((_, idx) => idx !== optIndex);
+      let correctAnswer = next[qIndex].correctAnswer;
+      if (!options.includes(correctAnswer)) {
+        correctAnswer = options[0] || '';
+      }
+      next[qIndex] = { ...next[qIndex], options, correctAnswer };
+      return next;
+    });
+  };
+
+  const removeTempQuestion = (index) => {
+    setTempQuestions((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const addTempQuestion = () => {
+    setTempQuestions((prev) => [
+      ...prev,
+      {
+        prompt: 'New Question',
+        options: ['Option 1', 'Option 2', 'Option 3'],
+        correctAnswer: 'Option 1'
+      }
+    ]);
+  };
+
+  const selectMode = (mode) => {
+    setQuizForm((prev) => ({ ...prev, mode }));
+    setTempQuestions([]);
+    setErrorMsg('');
+  };
+
+  const handleLectureChange = (e) => {
+    setQuizForm((prev) => ({ ...prev, lectureId: e.target.value }));
+    setTempQuestions([]);
+    setErrorMsg('');
+  };
+
   const createQuiz = async (event) => {
     event.preventDefault();
     setMessage('');
-    const payload = {
-      lectureId: quizForm.lectureId,
-      title: quizForm.title,
-      mode: quizForm.mode,
-      validationMode: quizForm.validationMode,
-      questions: quizForm.mode === 'manual' ? parseQuestions() : []
-    };
-    const data = await api('/teacher/quizzes', { method: 'POST', body: JSON.stringify(payload) });
-    setMessage(`Quiz created. Access code: ${data.quiz.accessCode}`);
-    await load();
+    setErrorMsg('');
+
+    const questionsPayload = quizForm.mode === 'manual' ? parseQuestions() : tempQuestions;
+    if (questionsPayload.length === 0) {
+      setErrorMsg('The quiz must contain at least one question.');
+      return;
+    }
+
+    for (let i = 0; i < questionsPayload.length; i++) {
+      const q = questionsPayload[i];
+      if (!q.correctAnswer || !q.options.includes(q.correctAnswer)) {
+        setErrorMsg(`Question ${i + 1} must have a valid selected correct answer.`);
+        return;
+      }
+    }
+
+    try {
+      const payload = {
+        lectureId: quizForm.lectureId,
+        title: quizForm.title,
+        mode: quizForm.mode,
+        validationMode: quizForm.validationMode,
+        questions: questionsPayload
+      };
+      const data = await api('/teacher/quizzes', { method: 'POST', body: JSON.stringify(payload) });
+      setMessage(`Quiz created. Access code: ${data.quiz.accessCode}`);
+      setTempQuestions([]);
+      await load();
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to create quiz.');
+    }
   };
 
   const validateQuiz = async (id) => {
@@ -342,15 +471,15 @@ function TeacherDashboard({ user, onLogout }) {
           <form onSubmit={createQuiz}>
             <label>
               Lecture
-              <select value={quizForm.lectureId} onChange={(e) => setQuizForm({ ...quizForm, lectureId: e.target.value })} required>
+              <select value={quizForm.lectureId} onChange={handleLectureChange} required>
                 <option value="">Select lecture</option>
                 {lectures.map((lecture) => <option key={lecture._id} value={lecture._id}>{lecture.title}</option>)}
               </select>
             </label>
             <label>Quiz Title<input value={quizForm.title} onChange={(e) => setQuizForm({ ...quizForm, title: e.target.value })} /></label>
             <div className="role-switch">
-              <button type="button" className={quizForm.mode === 'manual' ? 'active' : ''} onClick={() => setQuizForm({ ...quizForm, mode: 'manual' })}>Manual</button>
-              <button type="button" className={quizForm.mode === 'ai' ? 'active' : ''} onClick={() => setQuizForm({ ...quizForm, mode: 'ai' })}>Generate with AI</button>
+              <button type="button" className={quizForm.mode === 'manual' ? 'active' : ''} onClick={() => selectMode('manual')}>Manual</button>
+              <button type="button" className={quizForm.mode === 'ai' ? 'active' : ''} onClick={() => selectMode('ai')}>Generate with AI</button>
             </div>
             <div className="role-switch">
               <button type="button" className={quizForm.validationMode === 'teacher' ? 'active' : ''} onClick={() => setQuizForm({ ...quizForm, validationMode: 'teacher' })}>Teacher validates</button>
@@ -362,8 +491,94 @@ function TeacherDashboard({ user, onLogout }) {
                 <textarea value={quizForm.questionsText} onChange={(e) => setQuizForm({ ...quizForm, questionsText: e.target.value })} />
               </label>
             )}
-            <button className="primary-button"><Plus size={18} /> Create Quiz Code</button>
+            {quizForm.mode === 'ai' && (
+              <div>
+                <button
+                  type="button"
+                  className="secondary-button full-width"
+                  onClick={generateAiQuestions}
+                  disabled={generating || !quizForm.lectureId}
+                >
+                  {generating ? 'Generating Questions with Groq...' : 'Generate Questions with AI'}
+                </button>
+
+                {tempQuestions.length > 0 && (
+                  <div className="ai-preview-container">
+                    <h3>Generated Questions Preview & Edit</h3>
+                    {tempQuestions.map((q, qIndex) => (
+                      <div className="preview-question-card" key={qIndex}>
+                        <div className="card-header">
+                          <strong>Question {qIndex + 1}</strong>
+                          <button
+                            type="button"
+                            className="delete-btn"
+                            onClick={() => removeTempQuestion(qIndex)}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                        <label>
+                          Prompt
+                          <input
+                            value={q.prompt}
+                            onChange={(e) => updateTempQuestion(qIndex, 'prompt', e.target.value)}
+                            required
+                          />
+                        </label>
+                        <div className="options-editor">
+                          <label>Options (select the radio button next to the correct answer)</label>
+                          {q.options.map((opt, optIndex) => (
+                            <div className="option-line" key={optIndex}>
+                              <input
+                                type="radio"
+                                name={`correct-${qIndex}`}
+                                checked={q.correctAnswer === opt}
+                                onChange={() => updateTempQuestion(qIndex, 'correctAnswer', opt)}
+                                required
+                              />
+                              <input
+                                value={opt}
+                                onChange={(e) => updateTempOption(qIndex, optIndex, e.target.value)}
+                                placeholder={`Option ${optIndex + 1}`}
+                                required
+                              />
+                              <button
+                                type="button"
+                                className="delete-btn"
+                                onClick={() => removeTempOption(qIndex, optIndex)}
+                                disabled={q.options.length <= 1}
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          ))}
+                          <button
+                            type="button"
+                            className="secondary-button small"
+                            style={{ alignSelf: 'start', marginTop: '6px' }}
+                            onClick={() => addTempOption(qIndex)}
+                          >
+                            + Add Option
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    <div className="editor-actions">
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={addTempQuestion}
+                      >
+                        + Add Question
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            <button className="primary-button" disabled={generating}><Plus size={18} /> Create Quiz Code</button>
           </form>
+          {errorMsg && <div className="error" style={{ marginTop: '14px' }}>{errorMsg}</div>}
           {message && <div className="success">{message}</div>}
         </div>
       </section>
@@ -410,6 +625,130 @@ function TeacherDashboard({ user, onLogout }) {
           ))}
         </div>
       </section>
+
+      <section className="course-row">
+        <h2><ClipboardCheck size={20} /> Quiz Submissions & Analysis</h2>
+        {reports.length === 0 ? (
+          <div className="panel-section" style={{ textAlign: 'center', color: '#aaa' }}>
+            No quiz submissions yet.
+          </div>
+        ) : (
+          <div className="quiz-reports-list">
+            {reports.map((report) => {
+              const { quiz, attempts, analysis } = report;
+              const isExpanded = expandedQuizId === quiz._id;
+              return (
+                <div key={quiz._id} className="report-card">
+                  <div className="report-summary" onClick={() => setExpandedQuizId(isExpanded ? null : quiz._id)}>
+                    <div className="report-summary-info">
+                      <h3>{quiz.title}</h3>
+                      <p className="meta-line">Access Code: <strong>{quiz.accessCode}</strong> | {analysis.totalAttempts} Submissions</p>
+                    </div>
+                    <div className="report-summary-stats">
+                      {analysis.totalAttempts > 0 && (
+                        <span className="avg-score-badge">
+                          Avg: {analysis.averageScore} / {quiz.questions.length}
+                        </span>
+                      )}
+                      <button className="secondary-button small" type="button">
+                        {isExpanded ? 'Hide Details' : 'Analyze'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="report-details">
+                      {analysis.totalAttempts === 0 ? (
+                        <p style={{ padding: '10px 0', color: '#aaa', margin: 0 }}>No students have attempted this quiz yet.</p>
+                      ) : (
+                        <>
+                          <div className="stats-grid">
+                            <div className="stat-card">
+                              <span className="stat-label">Total Attempts</span>
+                              <span className="stat-val">{analysis.totalAttempts}</span>
+                            </div>
+                            <div className="stat-card">
+                              <span className="stat-label">Average Score</span>
+                              <span className="stat-val">{analysis.averageScore}</span>
+                            </div>
+                            <div className="stat-card">
+                              <span className="stat-label">Highest Score</span>
+                              <span className="stat-val">{analysis.highestScore}</span>
+                            </div>
+                            <div className="stat-card">
+                              <span className="stat-label">Lowest Score</span>
+                              <span className="stat-val">{analysis.lowestScore}</span>
+                            </div>
+                          </div>
+
+                          <div className="details-section">
+                            <h4>Question Analysis</h4>
+                            <div className="question-analysis-list">
+                              {analysis.questionAnalysis.map((qa, index) => (
+                                <div key={qa.questionId || index} className="qa-item">
+                                  <div className="qa-item-header">
+                                    <span>Q{index + 1}: {qa.prompt}</span>
+                                    <span className="qa-rate">{qa.successRate}% correct</span>
+                                  </div>
+                                  <div className="progress-track-bar">
+                                    <div className="progress-fill-bar" style={{ width: `${qa.successRate}%` }}></div>
+                                  </div>
+                                  <div className="qa-meta">
+                                    <span>Correct answers: {qa.correctCount} / {analysis.totalAttempts} students</span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="details-section">
+                            <h4>Student Performance Log</h4>
+                            <div style={{ overflowX: 'auto' }}>
+                              <table className="student-reports-table">
+                                <thead>
+                                  <tr>
+                                    <th>Student Name</th>
+                                    <th>Email</th>
+                                    <th>Score</th>
+                                    <th>Accuracy</th>
+                                    <th>Date Submitted</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {attempts.map((attempt) => {
+                                    const accuracy = ((attempt.score / attempt.total) * 100).toFixed(0);
+                                    let badgeClass = 'badge-medium';
+                                    if (Number(accuracy) >= 80) badgeClass = 'badge-high';
+                                    if (Number(accuracy) < 50) badgeClass = 'badge-low';
+
+                                    return (
+                                      <tr key={attempt._id}>
+                                        <td>{attempt.studentName}</td>
+                                        <td>{attempt.studentEmail}</td>
+                                        <td>{attempt.score} / {attempt.total}</td>
+                                        <td>
+                                          <span className={`accuracy-badge ${badgeClass}`}>
+                                            {accuracy}%
+                                          </span>
+                                        </td>
+                                        <td>{new Date(attempt.createdAt).toLocaleString()}</td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </main>
   );
 }
@@ -429,32 +768,39 @@ function QrScanner({ onScan }) {
   const startScanner = async () => {
     setMessage('');
 
-    if (!('BarcodeDetector' in window)) {
-      setMessage('QR scanning is not supported in this browser. Use Chrome or enter the access code manually.');
-      return;
-    }
-
     try {
-      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
       streamRef.current = stream;
       videoRef.current.srcObject = stream;
       await videoRef.current.play();
       setActive(true);
 
+      const canvas = document.createElement('canvas');
+      const canvasContext = canvas.getContext('2d', { willReadFrequently: true });
+
       const scan = async () => {
         if (!streamRef.current) return;
-        const codes = await detector.detect(videoRef.current).catch(() => []);
-        if (codes.length) {
-          const parsed = parseQrPayload(codes[0].rawValue);
-          if (parsed) {
-            streamRef.current.getTracks().forEach((track) => track.stop());
-            streamRef.current = null;
-            setActive(false);
-            await onScan(parsed).catch((error) => setMessage(error.message));
-            return;
+
+        if (videoRef.current && videoRef.current.readyState === videoRef.current.HAVE_ENOUGH_DATA) {
+          canvas.height = videoRef.current.videoHeight;
+          canvas.width = videoRef.current.videoWidth;
+          canvasContext.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+          const imageData = canvasContext.getImageData(0, 0, canvas.width, canvas.height);
+          const code = jsQR(imageData.data, imageData.width, imageData.height, {
+            inversionAttempts: 'dontInvert',
+          });
+
+          if (code) {
+            const parsed = parseQrPayload(code.data);
+            if (parsed) {
+              streamRef.current.getTracks().forEach((track) => track.stop());
+              streamRef.current = null;
+              setActive(false);
+              await onScan(parsed).catch((error) => setMessage(error.message));
+              return;
+            }
+            setMessage('QR found, but it is not a CollegeFlix access QR.');
           }
-          setMessage('QR found, but it is not a CollegeFlix access QR.');
         }
         requestAnimationFrame(scan);
       };

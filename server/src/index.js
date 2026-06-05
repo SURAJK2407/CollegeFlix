@@ -317,7 +317,7 @@ app.post('/api/teacher/quizzes', auth, requireRole('teacher'), async (req, res) 
   const lecture = await Lecture.findOne({ _id: lectureId, teacher: req.user._id }).lean();
   if (!lecture) return res.status(404).json({ message: 'Teacher lecture not found' });
 
-  const quizQuestions = mode === 'ai' ? generateQuizFromLecture(lecture) : questions;
+  const quizQuestions = (mode === 'ai' && (!questions || questions.length === 0)) ? generateQuizFromLecture(lecture) : questions;
   const quiz = new Quiz({
     teacher: req.user._id,
     lecture: lecture._id,
@@ -341,6 +341,143 @@ app.post('/api/teacher/quizzes/:id/validate-ai', auth, requireRole('teacher'), a
   Object.assign(quiz, validateQuizWithAi(quiz));
   await quiz.save();
   res.json({ quiz });
+});
+
+app.get('/api/teacher/quiz-reports', auth, requireRole('teacher'), async (req, res) => {
+  try {
+    const quizzes = await Quiz.find({ teacher: req.user._id }).sort({ createdAt: -1 }).lean();
+    const quizIds = quizzes.map((q) => q._id);
+    const attempts = await QuizAttempt.find({ quiz: { $in: quizIds } })
+      .populate('user', 'name email')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const reports = quizzes.map((quiz) => {
+      const quizAttempts = attempts.filter((a) => String(a.quiz) === String(quiz._id));
+      const totalAttempts = quizAttempts.length;
+
+      let analysis = {
+        totalAttempts,
+        averageScore: 0,
+        highestScore: 0,
+        lowestScore: 0,
+        questionAnalysis: []
+      };
+
+      if (totalAttempts > 0) {
+        const scores = quizAttempts.map((a) => a.score);
+        analysis.averageScore = parseFloat((scores.reduce((sum, s) => sum + s, 0) / totalAttempts).toFixed(2));
+        analysis.highestScore = Math.max(...scores);
+        analysis.lowestScore = Math.min(...scores);
+
+        analysis.questionAnalysis = quiz.questions.map((question) => {
+          const correctCount = quizAttempts.filter(
+            (a) => a.answers && a.answers[String(question._id)] === question.correctAnswer
+          ).length;
+          return {
+            questionId: question._id,
+            prompt: question.prompt,
+            correctCount,
+            successRate: parseFloat(((correctCount / totalAttempts) * 100).toFixed(1))
+          };
+        });
+      }
+
+      return {
+        quiz,
+        attempts: quizAttempts.map((a) => ({
+          _id: a._id,
+          studentName: a.user?.name || 'Unknown Student',
+          studentEmail: a.user?.email || 'Unknown Email',
+          score: a.score,
+          total: a.total,
+          createdAt: a.createdAt,
+          answers: a.answers
+        })),
+        analysis
+      };
+    });
+
+    res.json({ reports });
+  } catch (error) {
+    console.error('Failed to get quiz reports:', error);
+    res.status(500).json({ message: 'Failed to retrieve quiz reports' });
+  }
+});
+
+app.post('/api/teacher/lectures/:id/generate-quiz', auth, requireRole('teacher'), async (req, res) => {
+  try {
+    const lecture = await Lecture.findOne({ _id: req.params.id, teacher: req.user._id }).lean();
+    if (!lecture) return res.status(404).json({ message: 'Lecture not found' });
+
+    const groqKey = process.env.GROQ_API_KEY;
+    if (!groqKey) {
+      return res.status(400).json({
+        message: 'Groq API Key is missing. Please add GROQ_API_KEY to your server/.env file.'
+      });
+    }
+
+    const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${groqKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        model: 'llama-3.3-70b-versatile',
+        messages: [
+          {
+            role: 'system',
+            content: `You are an AI assistant that generates multiple-choice quizzes for lectures. You must respond with a JSON object. The JSON object must contain a "questions" array. Each question must be an object with the fields:
+- "prompt": string (the question text)
+- "options": array of strings (exactly 3 or 4 options)
+- "correctAnswer": string (must exactly match one of the strings in the options array)
+
+Example format:
+{
+  "questions": [
+    {
+      "prompt": "What is the complexity of binary search?",
+      "options": ["O(N)", "O(log N)", "O(N log N)"],
+      "correctAnswer": "O(log N)"
+    }
+  ]
+}`
+          },
+          {
+            role: 'user',
+            content: `Generate a 3-question multiple-choice quiz for the following lecture:
+Title: ${lecture.title}
+Instructor: ${lecture.instructor || 'Unknown'}
+Description: ${lecture.description || ''}
+Summary: ${lecture.summary || ''}
+Transcript: ${lecture.transcript || ''}`
+          }
+        ],
+        response_format: { type: 'json_object' }
+      })
+    });
+
+    const result = await response.json();
+    if (!response.ok) {
+      throw new Error(result.error?.message || 'Failed to call Groq API');
+    }
+
+    const content = result.choices?.[0]?.message?.content;
+    if (!content) {
+      throw new Error('Groq API returned an empty completion response.');
+    }
+
+    const parsed = JSON.parse(content);
+    if (!parsed.questions || !Array.isArray(parsed.questions)) {
+      throw new Error('Invalid quiz format returned by AI. Missing questions array.');
+    }
+
+    res.json({ questions: parsed.questions });
+  } catch (error) {
+    console.error('Failed to generate quiz with Groq:', error);
+    res.status(500).json({ message: error.message || 'Failed to generate quiz with AI' });
+  }
 });
 
 app.post('/api/student/unlock-video', auth, requireRole('student'), async (req, res) => {
