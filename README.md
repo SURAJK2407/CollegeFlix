@@ -4,10 +4,13 @@ A MERN prototype for a Netflix-style college lecture platform.
 
 ## Features
 
-- Student login and registration with JWT auth
-- Course and lecture browsing
+- Student and teacher signup/login with JWT auth
+- Teacher lecture upload with access-code generation
+- Teacher quiz creation manually or through mock AI generation
+- Teacher quiz validation manually or through mock AI validation
+- Downloadable QR codes for video and quiz access
+- Student unlock by access code or camera QR scan
 - Video watch page with continue-watching progress
-- Personalized recommendations
 - Timestamped notes synchronized with lecture playback
 - AI-style lecture summaries
 - Ask questions while watching and receive answers from lecture content
@@ -48,20 +51,19 @@ npm run dev
 The frontend runs on `http://localhost:5173`.
 The backend runs on `http://localhost:5000`.
 
-## Demo Login
+## Usage Flow
 
-After seeding:
+There are no demo accounts. `npm run seed` resets the database to empty.
 
-- Student email: `demo@student.edu`
-- Teacher email: `teacher@college.edu`
-- Password for both: `password123`
+1. Signup as a teacher.
+2. Login as the teacher.
+3. Upload a lecture. The app generates a video access code.
+4. Create a quiz for that lecture. The app generates a quiz access code.
+5. Download QR codes from the teacher dashboard.
+6. Signup/login as a student.
+7. Enter an access code or scan a teacher QR to unlock a video or quiz.
 
-Demo access codes:
-
-- Video: `VID-GRAPH1`
-- Quiz: `QUIZ-GRAPH1`
-
-Teachers can upload lectures and the app generates a video access code. Teachers can also create manual quizzes or generate a basic AI-style quiz from lecture content. Students must enter the video or quiz access code before viewing that content.
+QR scanning uses the browser `BarcodeDetector` API. If the browser does not support QR detection, students can still enter the access code manually.
 
 ## Notes
 

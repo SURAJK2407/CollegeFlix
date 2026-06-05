@@ -196,6 +196,11 @@ select:focus {
   border: 1px solid #333;
 }
 
+.full-width {
+  width: 100%;
+  margin-top: 12px;
+}
+
 .error {
   color: #ffb5b5;
   background: rgba(229, 9, 20, 0.15);
@@ -582,6 +587,13 @@ select:focus {
   background: #111;
 }
 
+.quiz-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .quiz-item div {
   display: grid;
   gap: 5px;
@@ -615,6 +627,34 @@ select:focus {
 
 .radio-line input {
   width: auto;
+}
+
+.scanner-panel {
+  display: grid;
+  gap: 12px;
+  max-width: 520px;
+  padding: 18px;
+  border: 1px solid #292929;
+  border-radius: 8px;
+  background: #111;
+}
+
+.scanner-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.scanner-video {
+  display: none;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  border-radius: 8px;
+  background: #050505;
+}
+
+.scanner-video.active {
+  display: block;
 }
 
 @media (max-width: 900px) {
@@ -665,5 +705,18 @@ select:focus {
   .watch-header {
     position: static;
     padding: 14px 20px;
+  }
+
+  .quiz-item {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .quiz-actions {
+    justify-content: stretch;
+  }
+
+  .quiz-actions .secondary-button {
+    flex: 1;
   }
 }

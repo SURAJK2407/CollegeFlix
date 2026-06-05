@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import QRCode from 'qrcode';
 import {
   Brain,
   ClipboardCheck,
+  Download,
   KeyRound,
   LogOut,
   MessageSquareText,
@@ -15,6 +17,39 @@ import {
 import './styles.css';
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:5000/api';
+
+function makeQrPayload(type, accessCode) {
+  return JSON.stringify({ app: 'collegeflix', type, accessCode });
+}
+
+function parseQrPayload(value) {
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed.app === 'collegeflix' && parsed.type && parsed.accessCode) return parsed;
+  } catch {
+    return null;
+  }
+
+  const trimmed = value.trim();
+  if (trimmed.startsWith('VID-')) return { app: 'collegeflix', type: 'video', accessCode: trimmed };
+  if (trimmed.startsWith('QUIZ-')) return { app: 'collegeflix', type: 'quiz', accessCode: trimmed };
+  return null;
+}
+
+async function downloadQr(type, accessCode, label) {
+  const dataUrl = await QRCode.toDataURL(makeQrPayload(type, accessCode), {
+    width: 960,
+    margin: 2,
+    color: {
+      dark: '#070707',
+      light: '#ffffff'
+    }
+  });
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  link.download = `${label}-${accessCode}.png`.replace(/[^a-z0-9_.-]/gi, '-');
+  link.click();
+}
 
 function secondsToLabel(seconds = 0) {
   const minutes = Math.floor(seconds / 60);
@@ -69,8 +104,8 @@ function AuthScreen({ onAuth }) {
   const [role, setRole] = useState('student');
   const [form, setForm] = useState({
     name: '',
-    email: 'demo@student.edu',
-    password: 'password123',
+    email: '',
+    password: '',
     major: 'Computer Science'
   });
   const [error, setError] = useState('');
@@ -78,10 +113,6 @@ function AuthScreen({ onAuth }) {
 
   const selectRole = (nextRole) => {
     setRole(nextRole);
-    setForm((current) => ({
-      ...current,
-      email: nextRole === 'teacher' ? 'teacher@college.edu' : 'demo@student.edu'
-    }));
   };
 
   const submit = async (event) => {
@@ -347,6 +378,12 @@ function TeacherDashboard({ user, onLogout }) {
                 <div className="tag-row"><span>{lecture.courseCode || 'COURSE'}</span><span>{lecture.accessCode}</span></div>
                 <h3>{lecture.title}</h3>
                 <p>{lecture.description}</p>
+                <button
+                  className="secondary-button full-width"
+                  onClick={() => downloadQr('video', lecture.accessCode, lecture.title || 'video')}
+                >
+                  <Download size={17} /> Download Video QR
+                </button>
               </div>
             </article>
           ))}
@@ -363,7 +400,12 @@ function TeacherDashboard({ user, onLogout }) {
                 <span>Access code: {quiz.accessCode}</span>
                 {quiz.aiFeedback && <p>{quiz.aiFeedback}</p>}
               </div>
-              <button className="secondary-button" onClick={() => validateQuiz(quiz._id)}>Validate with AI</button>
+              <div className="quiz-actions">
+                <button className="secondary-button" onClick={() => downloadQr('quiz', quiz.accessCode, quiz.title || 'quiz')}>
+                  <Download size={17} /> QR
+                </button>
+                <button className="secondary-button" onClick={() => validateQuiz(quiz._id)}>Validate with AI</button>
+              </div>
             </article>
           ))}
         </div>
@@ -372,10 +414,80 @@ function TeacherDashboard({ user, onLogout }) {
   );
 }
 
+function QrScanner({ onScan }) {
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const [active, setActive] = useState(false);
+  const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    return () => {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+    };
+  }, []);
+
+  const startScanner = async () => {
+    setMessage('');
+
+    if (!('BarcodeDetector' in window)) {
+      setMessage('QR scanning is not supported in this browser. Use Chrome or enter the access code manually.');
+      return;
+    }
+
+    try {
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      streamRef.current = stream;
+      videoRef.current.srcObject = stream;
+      await videoRef.current.play();
+      setActive(true);
+
+      const scan = async () => {
+        if (!streamRef.current) return;
+        const codes = await detector.detect(videoRef.current).catch(() => []);
+        if (codes.length) {
+          const parsed = parseQrPayload(codes[0].rawValue);
+          if (parsed) {
+            streamRef.current.getTracks().forEach((track) => track.stop());
+            streamRef.current = null;
+            setActive(false);
+            await onScan(parsed).catch((error) => setMessage(error.message));
+            return;
+          }
+          setMessage('QR found, but it is not a CollegeFlix access QR.');
+        }
+        requestAnimationFrame(scan);
+      };
+
+      requestAnimationFrame(scan);
+    } catch (error) {
+      setMessage(error.message || 'Could not open camera.');
+    }
+  };
+
+  const stopScanner = () => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    setActive(false);
+  };
+
+  return (
+    <div className="scanner-panel">
+      <div className="scanner-actions">
+        <button className="secondary-button" type="button" onClick={active ? stopScanner : startScanner}>
+          {active ? 'Stop Scanner' : 'Scan QR'}
+        </button>
+      </div>
+      <video ref={videoRef} className={active ? 'scanner-video active' : 'scanner-video'} muted playsInline />
+      {message && <div className="error">{message}</div>}
+    </div>
+  );
+}
+
 function StudentDashboard({ user, onLogout, onOpenLecture }) {
   const [lectures, setLectures] = useState([]);
-  const [videoCode, setVideoCode] = useState('VID-GRAPH1');
-  const [quizCode, setQuizCode] = useState('QUIZ-GRAPH1');
+  const [videoCode, setVideoCode] = useState('');
+  const [quizCode, setQuizCode] = useState('');
   const [quiz, setQuiz] = useState(null);
   const [answers, setAnswers] = useState({});
   const [result, setResult] = useState(null);
@@ -390,21 +502,45 @@ function StudentDashboard({ user, onLogout, onOpenLecture }) {
     loadLectures().catch(() => {});
   }, []);
 
-  const unlockVideo = async (event) => {
-    event.preventDefault();
+  const unlockVideoByCode = async (accessCode) => {
     setMessage('');
-    const data = await api('/student/unlock-video', { method: 'POST', body: JSON.stringify({ accessCode: videoCode }) });
+    const data = await api('/student/unlock-video', { method: 'POST', body: JSON.stringify({ accessCode }) });
     await loadLectures();
     onOpenLecture(data.lecture._id);
   };
 
-  const unlockQuiz = async (event) => {
-    event.preventDefault();
+  const unlockQuizByCode = async (accessCode) => {
     setMessage('');
-    const data = await api('/student/unlock-quiz', { method: 'POST', body: JSON.stringify({ accessCode: quizCode }) });
+    const data = await api('/student/unlock-quiz', { method: 'POST', body: JSON.stringify({ accessCode }) });
     setQuiz(data.quiz);
     setAnswers({});
     setResult(null);
+  };
+
+  const unlockVideo = async (event) => {
+    event.preventDefault();
+    await unlockVideoByCode(videoCode);
+  };
+
+  const unlockQuiz = async (event) => {
+    event.preventDefault();
+    await unlockQuizByCode(quizCode);
+  };
+
+  const handleQrScan = async (payload) => {
+    if (payload.type === 'video') {
+      setVideoCode(payload.accessCode);
+      await unlockVideoByCode(payload.accessCode);
+      return;
+    }
+
+    if (payload.type === 'quiz') {
+      setQuizCode(payload.accessCode);
+      await unlockQuizByCode(payload.accessCode);
+      return;
+    }
+
+    setMessage('Unsupported QR type.');
   };
 
   const submitQuiz = async (event) => {
@@ -419,14 +555,18 @@ function StudentDashboard({ user, onLogout, onOpenLecture }) {
       <section className="student-actions">
         <form className="access-panel" onSubmit={unlockVideo}>
           <h2><KeyRound size={20} /> View Video</h2>
-          <input value={videoCode} onChange={(e) => setVideoCode(e.target.value)} placeholder="Enter teacher video access code" required />
+          <input value={videoCode} onChange={(e) => setVideoCode(e.target.value)} placeholder="Enter video access code" required />
           <button className="primary-button"><Play size={18} /> Unlock Video</button>
         </form>
         <form className="access-panel" onSubmit={unlockQuiz}>
           <h2><ClipboardCheck size={20} /> Take Quiz</h2>
-          <input value={quizCode} onChange={(e) => setQuizCode(e.target.value)} placeholder="Enter teacher quiz access code" required />
+          <input value={quizCode} onChange={(e) => setQuizCode(e.target.value)} placeholder="Enter quiz access code" required />
           <button className="primary-button"><ClipboardCheck size={18} /> Unlock Quiz</button>
         </form>
+      </section>
+      <section className="course-row">
+        <h2><KeyRound size={20} /> Scan Teacher QR</h2>
+        <QrScanner onScan={handleQrScan} />
       </section>
       {message && <div className="error">{message}</div>}
 
